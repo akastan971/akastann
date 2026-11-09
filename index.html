@@ -205,6 +205,21 @@ textarea{width:100%;background:#2a1a00;border:1px solid #3a2a00;border-radius:10
 .upsell-totalrow{text-align:right;margin:12px 0 4px;font-size:13px;color:rgba(255,255,255,0.5)}
 .mcard.rupt{opacity:.45;cursor:not-allowed}
 .qbtn:disabled{opacity:.25;cursor:not-allowed}
+/* Retrait rapide de stock (admin) */
+.retrait-ov{position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:450;display:flex;align-items:flex-end;justify-content:center}
+.retrait-box{width:100%;max-width:480px;max-height:85vh;overflow-y:auto;background:#1a1200;border:1px solid #3a2a00;border-radius:20px 20px 0 0;padding:14px 14px 22px}
+.rthead{display:flex;justify-content:space-between;align-items:center;font-size:16px;font-weight:800;color:#FFD700;margin-bottom:6px}
+.rtclose{background:rgba(255,255,255,0.08);border:none;color:#fff;border-radius:50%;width:34px;height:34px;font-size:16px;cursor:pointer}
+.rtinfo{font-size:11px;color:rgba(255,255,255,0.45);margin-bottom:10px;line-height:1.4}
+.rtsec{font-size:11px;font-weight:700;color:rgba(255,215,0,0.6);text-transform:uppercase;letter-spacing:1px;margin:10px 0 2px}
+.rtrow{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #2a1a00}
+.rtname{flex:1;font-size:15px;font-weight:700;color:#fff}
+.rtleft{font-size:12px;font-weight:600;color:rgba(255,255,255,0.5)}
+.rtleft.low{color:#ffa500}
+.rtleft.out{color:#ff5555}
+.rtbtn{min-width:56px;height:44px;border:none;border-radius:12px;background:#D4880A;color:#fff;font-size:18px;font-weight:800;cursor:pointer}
+.rtbtn.plus{background:#2a2a2a;color:#FFD700}
+.rtbtn:disabled{opacity:.25;cursor:not-allowed}
 </style>
 </head>
 <body>
@@ -221,6 +236,7 @@ textarea{width:100%;background:#2a1a00;border:1px solid #3a2a00;border-radius:10
   <div id="V1" class="hidden"></div>
   <div id="V2" class="hidden"></div>
 </div>
+<div id="retraitPop" class="hidden" onclick="if(event.target===this)gRT()"></div>
 <script type="module">
 import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import{getDatabase,ref,push,onValue,update,remove,get}from"https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
@@ -253,13 +269,15 @@ var STOCKDEF=[
   {id:"coca",name:"Coca-Cola",unit:"unités"},
   {id:"cocaz",name:"Coca-Cola Zero",unit:"unités"},
   {id:"crist",name:"Cristaline",unit:"unités"},
-  {id:"loc",name:"Boisson locale",unit:"unités"}
+  {id:"loc",name:"Boisson locale",unit:"unités"},
+  {id:"patates",name:"Patates douces",unit:"kg"},
+  {id:"bananes",name:"Bananes plantain",unit:"pièces"}
 ];
 
 var pan=[],sec="simple",cfging=null;
 var cfg={nt:"",qty:1,sauces:[null],boissons:["coca"],viandes:["Pilons"],accomps:["Frites"]};
 var sq={},fbO={},gStock={},fbStock={},curV=0,sending=false;
-var tdone=null,mode="surplace";
+var tdone=null,tdonePass="",mode="surplace";
 var saErr=false,cfgMsg="";
 var cName="",cPhone="",cCreneau="",ctcErr=false,crenErr=false,crenFull=false;
 var SLOT_MAX=3;
@@ -280,7 +298,7 @@ onAuthStateChanged(auth,function(user){
   if(user&&!user.isAnonymous){
     aLog=true;
     // Lancer les écoutes admin après connexion confirmée
-    onValue(ref(db,"globalStock"),function(s){gStock=s.val()||{};renderStockBar();if(curV===2&&aLog&&aSection==="stock")rA();});
+    onValue(ref(db,"globalStock"),function(s){gStock=s.val()||{};migrateStockTs();renderStockBar();if(curV===2&&aLog&&aSection==="stock")rA();});
     onValue(ref(db,"stockData"),function(s){fbStock=s.val()||{};if(curV===2&&aLog&&aSection==="dep")rA();});
     if(curV===2)rA();
     renderStockBar();
@@ -347,6 +365,16 @@ function slotCounts(src){
   return c;
 }
 function takenSlotsToday(){return slotCounts(fbO);}
+function pl(n,w){return n+" "+w+(n>1?"s":"");}
+function suppLabel(s){
+  var q=s.qty||0;
+  if(s.id==="accr")return"Accras ×"+(q*5)+" ("+pl(q,"sachet")+" de 5)";
+  if(s.id==="bpsu")return"Banane plantain SUCRÉE ×"+pl(q,"boîte");
+  if(s.id==="bpsa")return"Banane plantain SALÉE ×"+pl(q,"boîte");
+  if(s.id==="patd")return"Frites patates douces ×"+pl(q,"boîte");
+  if(s.id==="frit")return"Frites ×"+pl(q,"barquette");
+  return s.name+" ×"+q;
+}
 function viQty(it){
   var n=it.name||"";
   var nbP=n.indexOf("Vieux")>-1?3:(n.indexOf("Sainte")>-1?6:9);
@@ -356,8 +384,8 @@ function viQty(it){
 
 // ===== STOCK : calcul partagé (cuisine, stats, prise de commande) =====
 var MIX_VEC={frites:0.12,riz:0.12};
-var SUPP_RES={frit:["frites",0.2],accr:["accras",5],pil1:["pilons",1],cui1:["cuisses",1]};
-function emptyConso(){return{pilons:0,cuisses:0,accras:0,frites:0,riz:0,coca:0,cocaz:0,crist:0,loc:0};}
+var SUPP_RES={frit:["frites",0.2],accr:["accras",5],pil1:["pilons",1],cui1:["cuisses",1],patd:["patates",0.2],bpsu:["bananes",1],bpsa:["bananes",1]};
+function emptyConso(){return{pilons:0,cuisses:0,accras:0,frites:0,riz:0,coca:0,cocaz:0,crist:0,loc:0,patates:0,bananes:0};}
 function addC(a,b){var r=emptyConso();Object.keys(r).forEach(function(k){r[k]=(a[k]||0)+(b[k]||0);});return r;}
 function menuPcs(name){var v=(name||"").indexOf("Vieux")>-1,s=(name||"").indexOf("Sainte")>-1;return{p:v?3:(s?6:9),c:v?1:(s?2:3)};}
 function addItemConso(c,it){
@@ -372,10 +400,24 @@ function addItemConso(c,it){
     (it.items||[]).forEach(function(s){var r=SUPP_RES[s.id];if(r)c[r[0]]+=s.qty*r[1];else if(c[s.id]!==undefined)c[s.id]+=s.qty;});
   }
 }
+// Le stock saisi reste valable d'un jour à l'autre : on décompte les ventes faites DEPUIS la dernière saisie de chaque produit
+function startOfToday(){var d=new Date();d.setHours(0,0,0,0);return d.getTime();}
+function stockSince(id){var t=gStock["ts_"+id];return typeof t==="number"?t:startOfToday();}
 function ordersConso(src){
-  var tod=ts2d(Date.now()),c=emptyConso();
-  Object.values(src||{}).forEach(function(o){if(!o||!o.ts||ts2d(o.ts)!==tod)return;(o.items||[]).forEach(function(it){addItemConso(c,it);});});
+  var c=emptyConso();
+  Object.values(src||{}).forEach(function(o){
+    if(!o||!o.ts)return;
+    var v=emptyConso();(o.items||[]).forEach(function(it){addItemConso(v,it);});
+    Object.keys(v).forEach(function(k){if(v[k]&&o.ts>=stockSince(k))c[k]+=v[k];});
+  });
   return c;
+}
+function fmtSince(id){var t=gStock["ts_"+id];if(typeof t!=="number")return"aujourd'hui";var d=new Date(t);return d.toLocaleDateString("fr-FR",{weekday:"short",day:"numeric",month:"short"})+" "+String(d.getHours()).padStart(2,"0")+"h"+String(d.getMinutes()).padStart(2,"0");}
+// Stocks déjà saisis avant cette évolution : on fixe leur point de départ à aujourd'hui (rien ne bouge pour toi)
+function migrateStockTs(){
+  if(!aLog)return;var p={},t0=startOfToday();
+  STOCKDEF.forEach(function(d){var v=gStock[d.id];if(v!==undefined&&v!==null&&v!==""&&typeof gStock["ts_"+d.id]!=="number")p["ts_"+d.id]=t0;});
+  if(Object.keys(p).length)update(ref(db,"globalStock"),p).catch(function(e){console.warn("Migration stock:",e);});
 }
 function cartConso(){var c=emptyConso();pan.forEach(function(it){addItemConso(c,it);});return c;}
 function suppConso(obj){var c=emptyConso();Object.keys(obj||{}).forEach(function(id){var q=obj[id]||0;if(q<=0)return;var r=SUPP_RES[id];if(r)c[r[0]]+=q*r[1];else if(c[id]!==undefined)c[id]+=q;});return c;}
@@ -441,11 +483,11 @@ function suppTag(id,q){return suppCan(id)?"":'<div class="errt" style="margin:2p
 // ===== Bandeau de stock permanent (admin, onglet Commander) =====
 var stockBarOpen=true;
 try{stockBarOpen=localStorage.getItem("stockBarOpen")!=="0";}catch(e){}
-var SHORTN={pilons:"Pilons",cuisses:"Cuisses",accras:"Accras",frites:"Frites",riz:"Riz",coca:"Coca",cocaz:"Coca 0",crist:"Cristal.",loc:"Loc."};
+var SHORTN={pilons:"Pilons",cuisses:"Cuisses",accras:"Accras",frites:"Frites",riz:"Riz",coca:"Coca",cocaz:"Coca 0",crist:"Cristal.",loc:"Loc.",patates:"Patates",bananes:"Bananes"};
 function fmtStk(n){return fp(n).replace(".",",");}
 function renderStockBar(){
   var el=document.getElementById("stockBar");if(!el)return;
-  if(!aLog||curV!==0){el.className="hidden";return;}
+  if(!aLog||curV!==0){el.className="hidden";retraitOpen=false;renderRetrait();return;}
   var conso=ordersConso(fbO),chips=[],nLow=0,nOut=0;
   STOCKDEF.forEach(function(d){
     var lim=stockLimit(d.id);if(lim===null)return;
@@ -458,8 +500,41 @@ function renderStockBar(){
   var alerts=nOut+nLow;
   el.className="";
   el.innerHTML='<span class="sbtog'+tcls+'" onclick="gSB()">📦'+(alerts?" ⚠️"+alerts:"")+(stockBarOpen?" ▾":" ▸")+'</span>'
+    +'<span class="sbtog" onclick="gRT()">🥤 Conso perso</span>'
     +(stockBarOpen?'<div class="schips">'+(chips.length?chips.join(""):'<span class="schip">Aucun stock saisi (onglet Admin › Stock)</span>')+'</div>':'');
+  renderRetrait();
 }
+// ===== Retrait rapide de stock (admin) : boisson ou pièce prise pour soi, sans créer de commande =====
+var retraitOpen=false;
+var RT_DRINKS=["coca","cocaz","crist","loc"],RT_OTHERS=["pilons","cuisses","accras","bananes"];
+function renderRetrait(){
+  var el=document.getElementById("retraitPop");if(!el)return;
+  if(!aLog||!retraitOpen){el.className="hidden";el.innerHTML="";return;}
+  var conso=ordersConso(fbO);
+  function row(id){
+    var d=STOCKDEF.find(function(x){return x.id===id;});var lim=stockLimit(id);var has=lim!==null;
+    var left=has?Math.max(0,lim-(conso[id]||0)):0;
+    var cls=!has?"":(left<=0?" out":(left<=lim*0.15?" low":""));
+    return'<div class="rtrow"><div class="rtname">'+d.name+'<div class="rtleft'+cls+'">'+(has?fmtStk(left)+" "+d.unit+" restant":"stock non suivi")+'</div></div>'
+      +'<button class="rtbtn"'+(has&&left>=1-1e-9?' onclick="gRetrait(\''+id+'\',-1)"':' disabled')+'>−1</button>'
+      +'<button class="rtbtn plus"'+(has?' onclick="gRetrait(\''+id+'\',1)"':' disabled')+'>+1</button></div>';
+  }
+  el.className="retrait-ov";
+  el.innerHTML='<div class="retrait-box"><div class="rthead"><span>🥤 Consommation perso</span><button class="rtclose" onclick="gRT()">✕</button></div>'
+    +'<div class="rtinfo">Retire du stock sans créer de commande (rien dans le CA). « +1 » annule une erreur.</div>'
+    +'<div class="rtsec">Boissons</div>'+RT_DRINKS.map(row).join("")
+    +'<div class="rtsec">Autres</div>'+RT_OTHERS.map(row).join("")+'</div>';
+}
+window.gRT=function(){if(!aLog)return;retraitOpen=!retraitOpen;renderRetrait();};
+window.gRetrait=function(id,dlt){
+  if(!aLog)return;var lim=stockLimit(id);if(lim===null)return;
+  var rem=lim-(ordersConso(fbO)[id]||0);
+  if(dlt<0&&rem<1-1e-9)return;
+  var nv=Math.round((lim+dlt)*100)/100;
+  gStock[id]=nv;var p={};p[id]=nv;
+  update(ref(db,"globalStock"),p).catch(function(e){console.error("Retrait stock:",e);});
+  renderStockBar();
+};
 window.gSB=function(){stockBarOpen=!stockBarOpen;try{localStorage.setItem("stockBarOpen",stockBarOpen?"1":"0");}catch(e){}renderStockBar();};
 
 function softRefreshCom(){
@@ -475,7 +550,7 @@ async function sendWA(o){
   var L=["Nouvelle commande A KA STANN !","","Ticket #"+o.ticket,o.source==="admin"?"COMMANDE PRISE PAR L'ADMIN":"COMMANDE EN LIGNE"].concat(o.source==="admin"?[]:["Client: "+(o.prenom||"")+" — "+(o.telephone||""),"Créneau: "+(o.passage&&o.passage!=="Non précisé"?o.passage:"Non précisé")]).concat([""]);
   o.items.forEach(function(it,i){
     if(it.tp==="m"){L.push("Menu "+(i+1)+": "+it.name+" ("+it.mt+")");L.push("  "+it.vi+" | "+it.ac+" | "+bN(it.bo));L.push("  Sauce: "+(it.sa==="piq"?"PIQUANTE":"NON PIQUANTE"));if(it.nt)L.push("  Note: "+it.nt);L.push("  "+it.price+"EUR");L.push("");}
-    else if(it.tp==="s"){L.push("Supplements:");it.items.forEach(function(s){L.push("  "+s.qty+"x "+s.name);});L.push("  "+fp(it.price)+"EUR");L.push("");}
+    else if(it.tp==="s"){L.push("Supplements:");it.items.forEach(function(s){L.push("  "+suppLabel(s));});L.push("  "+fp(it.price)+"EUR");L.push("");}
   });
   L.push("TOTAL: "+o.total+"EUR");
   try{await fetch("https://api.callmebot.com/whatsapp.php?phone="+PH+"&text="+encodeURIComponent(L.join("\n"))+"&apikey="+AK,{mode:"no-cors"});}catch(e){}
@@ -502,7 +577,7 @@ function buildUpsell(){
 
 function rCom(){
   var el=document.getElementById("V0");
-  if(tdone){el.innerHTML=H()+'<div class="body" style="text-align:center"><img src="https://i.ibb.co/wmcvCTY/Logo-STAN-Perso.png" style="width:220px;object-fit:contain;margin:20px auto 8px;display:block;filter:drop-shadow(0 0 12px rgba(255,180,0,0.3))" alt="" /><div style="font-size:13px;color:rgba(255,255,255,0.5);margin:8px 0 4px">Votre num\u00E9ro de ticket</div><div class="tbox"><div class="tnum">#'+tdone+'</div><div class="tsub">Nous vous appellerons quand votre commande est pr\u00EAte</div></div><div class="wabox"><span style="font-size:20px">💬</span><span>Notification envoy\u00E9e au vendeur</span></div><div style="font-size:12px;color:rgba(255,255,255,0.3);margin-bottom:20px">Paiement \u00E0 la livraison</div><button class="btnP" onclick="gRST()">Nouvelle commande</button></div>';return;}
+  if(tdone){el.innerHTML=H()+'<div class="body" style="text-align:center"><img src="https://i.ibb.co/wmcvCTY/Logo-STAN-Perso.png" style="width:220px;object-fit:contain;margin:20px auto 8px;display:block;filter:drop-shadow(0 0 12px rgba(255,180,0,0.3))" alt="" /><div style="font-size:13px;color:rgba(255,255,255,0.5);margin:8px 0 4px">Votre num\u00E9ro de ticket</div><div class="tbox"><div class="tnum">#'+tdone+'</div><div class="tsub">'+(tdonePass?'Pr\u00E9sentez-vous \u00E0 <b style="color:#FFD700">'+tdonePass+'</b> avec ce num\u00E9ro de commande':'Pr\u00E9sentez-vous avec ce num\u00E9ro de commande')+'</div></div><div class="wabox"><span style="font-size:20px">💬</span><span>Notification envoy\u00E9e au vendeur</span></div><div style="font-size:12px;color:rgba(255,255,255,0.3);margin-bottom:20px">Paiement \u00E0 la livraison</div><button class="btnP" onclick="gRST()">Nouvelle commande</button></div>';return;}
   var cnt=pCnt();
   var tls={simple:"Menus simples",mixte:"Menus mixtes",supps:"Accompagnements",recap:"Récap"+(cnt>0?" ("+cnt+")":" ")};
   var th="";["simple","mixte","supps","recap"].forEach(function(t){th+='<div class="stab'+(sec===t?" on":"")+'" onclick="gS(\''+t+'\')">'+tls[t]+'</div>';});
@@ -540,7 +615,7 @@ function rCom(){
       var ih=pan.map(function(it,i){
         var del='<button class="rdel" onclick="gRM('+i+')">✕</button>';
         if(it.tp==="m"){var det=it.vi+" · "+it.ac+" · "+bN(it.bo)+" · "+(it.sa==="piq"?"🌶️ Piquante":"😊 Non piquante")+(it.nt?"<br>📝 "+it.nt:"");return'<div class="ritem"><div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div class="rname">'+it.name.toUpperCase()+'<span class="rtype">'+it.mt+'</span></div><div class="rdet">'+det+'</div></div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">'+del+'<span class="rprice">'+it.price+'€</span></div></div></div>';}
-        if(it.tp==="s"){var ll=it.items.map(function(s){return s.qty+"x "+s.name;}).join(" · ");return'<div class="ritem"><div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div class="rname">SUPPLÉMENTS</div><div class="rdet">'+ll+'</div></div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">'+del+'<span class="rprice">'+fp(it.price)+'€</span></div></div></div>';}
+        if(it.tp==="s"){var ll=it.items.map(suppLabel).join("<br>");return'<div class="ritem"><div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div class="rname">SUPPLÉMENTS</div><div class="rdet">'+ll+'</div></div><div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">'+del+'<span class="rprice">'+fp(it.price)+'€</span></div></div></div>';}
         return"";
       }).join("");
       var nowMin=(new Date()).getHours()*60+(new Date()).getMinutes();
@@ -652,7 +727,7 @@ function buildCuisine(){
         else{lines.push({gi:idx,id:idx+"_ac",label:it.ac&&it.ac.indexOf("Riz")>-1?"Riz Madras":"Frites"});}
         lines.push({gi:idx,id:idx+"_bo",label:bN(it.bo)});
       }else if(it.tp==="s"){
-        (it.items||[]).forEach(function(s,si){lines.push({gi:idx,id:idx+"_s"+si,label:s.qty+"x "+s.name});});
+        (it.items||[]).forEach(function(s,si){lines.push({gi:idx,id:idx+"_s"+si,label:suppLabel(s)});});
       }
     });
     return lines;
@@ -660,11 +735,11 @@ function buildCuisine(){
   function bCard(o,isDone,flashType){
     var ih="";
     (o.items||[]).forEach(function(it,idx){
-      if(it.tp==="m"){var sb='<span class="sbadge '+(it.sa==="piq"?"spiq":"snpiq")+'">'+(it.sa==="piq"?"🌶️":"😊")+'</span>';ih+='<div class="oline"><b>'+(idx+1)+'.</b> '+it.name+' ('+it.mt+') — <b style="color:#FFD700">'+viQty(it)+'</b> · '+it.ac+' · '+bN(it.bo)+sb+'  <b>'+it.price+'€</b>'+(it.nt?'<br><span style="color:#FFD700;font-size:12px">📝 '+it.nt+'</span>':'')+'</div>';}
-      else if(it.tp==="s"){var sl=(it.items||[]).map(function(s){return s.qty+"x "+s.name;}).join(", ");ih+='<div class="oline">➕ '+sl+' — <b>'+fp(it.price)+'€</b></div>';}
+      if(it.tp==="m"){var sb='<span class="sbadge '+(it.sa==="piq"?"spiq":"snpiq")+'">'+(it.sa==="piq"?"🌶️":"😊")+'</span>';ih+='<div class="oline"><b>'+(idx+1)+'.</b> '+it.name+' ('+it.mt+') — <b style="color:#FFD700">'+viQty(it)+'</b> · '+it.ac+' · '+bN(it.bo)+sb+'  <b>'+it.price+'€</b>'+(it.nt?'<br><span style="color:#FFD700;font-size:17px;font-weight:700">📝 '+it.nt+'</span>':'')+'</div>';}
+      else if(it.tp==="s"){(it.items||[]).forEach(function(s){ih+='<div class="oline" style="font-size:15px;font-weight:700;color:#FFD700">➕ '+suppLabel(s)+(s.up!==undefined?' <span style="font-weight:400;color:rgba(255,255,255,0.55);font-size:12px">'+fp(s.up*s.qty)+'€</span>':'')+'</div>';});}
     });
     var pbadge=o.passage&&o.passage!=="Non précisé"?'<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(100,149,237,0.15);border:1px solid rgba(100,149,237,0.4);border-radius:6px;padding:3px 10px;font-size:12px;color:#6495ED;font-weight:700;margin-bottom:6px">🕐 '+o.passage+'</div>':"";
-    var clientBadge=o.prenom?'<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(255,215,0,0.1);border:1px solid rgba(255,215,0,0.3);border-radius:6px;padding:3px 10px;font-size:12px;color:#FFD700;font-weight:700;margin-bottom:6px;margin-left:6px">👤 '+o.prenom+(o.telephone?" · "+o.telephone:"")+'</div>':"";
+    var clientBadge=o.prenom?'<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(255,215,0,0.1);border:1px solid rgba(255,215,0,0.3);border-radius:8px;padding:4px 12px;font-size:18px;color:#FFD700;font-weight:800;margin-bottom:6px;margin-left:6px">👤 '+o.prenom+(o.telephone?" · "+o.telephone:"")+'</div>':"";
     var lines=getChecklistLines(o);
     var pc=o.packCheck||{};
     var allChecked=lines.length>0&&lines.every(function(l){return pc[l.id];});
@@ -676,7 +751,7 @@ function buildCuisine(){
       var gDone=g.lines.every(function(l){return pc[l.id];});
       var nb=g.lines.filter(function(l){return pc[l.id];}).length;
       var title=it.tp==="m"?(g.gi+1)+'. '+it.name+' <span style="color:rgba(255,255,255,0.5);font-weight:600">('+it.mt+')</span> '+(it.sa==="piq"?"🌶️":"😊"):'➕ Suppléments';
-      var note=it.tp==="m"&&it.nt?'<div style="color:#FFD700;font-size:11px;margin:0 0 6px 2px">📝 '+it.nt+'</div>':"";
+      var note=it.tp==="m"&&it.nt?'<div style="color:#FFD700;font-size:16px;font-weight:700;margin:0 0 6px 2px">📝 '+it.nt+'</div>':"";
       return'<div class="packgrp'+(gDone?" done":"")+'"><div class="packghead'+(gDone?" done":"")+'"><span>'+title+'</span><span style="font-size:11px">'+(gDone?"✓ ":"")+nb+'/'+g.lines.length+'</span></div>'+note+g.lines.map(function(l){
         var ck=!!pc[l.id];
         return'<div class="packrow'+(ck?" checked":"")+'" onclick="gPack(\''+o.fbKey+'\',\''+l.id+'\')"><div class="packcheck'+(ck?" checked":"")+'">'+(ck?"✓":"")+'</div><div class="packlabel'+(ck?" checked":"")+'">'+l.label+'</div></div>';
@@ -757,12 +832,12 @@ function buildDash(){
       var isLow=has&&remain!==null&&remain<=parseFloat(sv)*0.15;if(isLow)low++;
       var rCls=!has?"empty":(isLow?"low":""),rVal=has?(remain<0?"0":fp(remain)):"—";
       return'<div class="stockrow'+(isLow?" low":"")+'">'
-        +'<div style="flex:1"><div class="stockname">'+s.name+'</div><div class="stockleft'+(isLow?" lowt":"")+'">'+fp(used)+" "+s.unit+" vendus aujourd'hui</div>"
-        +'<div style="display:flex;align-items:center;gap:6px;margin-top:6px"><input type="number" inputmode="decimal" step="0.1" class="stockinp" placeholder="Qté" value="'+(has?sv:"")+'" onchange="gStockSet(\''+s.id+'\',this.value)" /><span style="font-size:11px;color:rgba(255,255,255,0.4)">'+s.unit+'</span></div></div>'
+        +'<div style="flex:1"><div class="stockname">'+s.name+'</div><div class="stockleft'+(isLow?" lowt":"")+'">'+fp(used)+" "+s.unit+" vendus depuis ta dernière saisie ("+fmtSince(s.id)+")</div>"
+        +'<div style="display:flex;align-items:center;gap:6px;margin-top:6px"><input type="number" inputmode="decimal" step="0.1" class="stockinp" placeholder="Qté" value="'+(has?fp(Math.max(0,remain)):"")+'" onchange="gStockSet(\''+s.id+'\',this.value)" /><span style="font-size:11px;color:rgba(255,255,255,0.4)">'+s.unit+'</span></div></div>'
         +'<div class="stockremain '+rCls+'"><div class="stockremainval '+rCls+'">'+rVal+'</div><div class="stockremainunit">'+s.unit+' restant</div></div>'
         +'</div>';
     }).join("");
-    body=(low>0?'<div style="background:rgba(255,80,80,0.1);border:1px solid #ff5555;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#ff5555;font-weight:600">⚠️ '+low+' ingrédient(s) en stock bas !</div>':"")+rows;
+    body='<div style="font-size:12px;color:rgba(255,255,255,0.5);margin-bottom:12px;line-height:1.5">📌 Les stocks sont conservés d\'un jour à l\'autre : le chiffre affiché est ton stock réel. Modifie-le pour le corriger après tes courses ou un inventaire.</div>'+(low>0?'<div style="background:rgba(255,80,80,0.1);border:1px solid #ff5555;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#ff5555;font-weight:600">⚠️ '+low+' ingrédient(s) en stock bas !</div>':"")+rows;
     return'<div class="apage"><div class="ahdr"><span class="ahtitle">📦 Stock</span><button class="resetbtn" onclick="gCLRStock()">🗑️ Reset stock</button></div>'+dt+'<div class="abody">'+body+'</div></div>';
   }
   if(aSection==="dep"){
@@ -848,6 +923,7 @@ window.gFIN=async function(){
     var order={ticket:ticket,items:pan,total:fp(pTot()),mode:admin?"admin":"online",source:admin?"admin":"online",status:"en_attente",time:new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"}),ts:Date.now(),prenom:admin?"":cName.trim(),telephone:admin?"":cPhone.trim(),passage:admin?"Non précisé":cCreneau};
     await push(ref(db,"orders"),order);
     await sendWA(order);
+    tdonePass=admin?"":cCreneau;
     tdone=ticket;
   }catch(e){console.error("Erreur commande:",e);}
   sending=false;
@@ -867,7 +943,7 @@ window.gASec=function(s){
 };
 window.gALO=function(){signOut(auth).then(function(){aLog=false;aSection="cuisine";aDt=null;rA();renderStockBar();});};
 window.gAD=function(d){aDt=d;rA();};
-window.gStockSet=function(id,val){var v=val===""?"":parseFloat(val);gStock[id]=v;var p={};p[id]=v;update(ref(db,"globalStock"),p).then(function(){rA();});};
+window.gStockSet=function(id,val){var v=val===""?"":parseFloat(val);var now=Date.now();gStock[id]=v;gStock["ts_"+id]=now;var p={};p[id]=v;p["ts_"+id]=now;update(ref(db,"globalStock"),p).then(function(){rA();});};
 window.gDepSet=function(val){var p={};p[aDt+"_dep"]=val;fbStock[aDt+"_dep"]=val;update(ref(db,"stockData"),p);};
 window.gCLRDay=function(d){if(!confirm("Supprimer les commandes du "+dfr(d)+" ?"))return;Object.entries(fbO).filter(function(e){return e[1].ts&&ts2d(e[1].ts)===d;}).forEach(function(e){remove(ref(db,"orders/"+e[0]));});};
 window.gCLRStock=function(){if(!confirm("Remettre tous les stocks à zéro ?"))return;remove(ref(db,"globalStock"));gStock={};rA();};
