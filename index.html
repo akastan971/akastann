@@ -217,7 +217,7 @@ textarea{width:100%;background:#2a1a00;border:1px solid #3a2a00;border-radius:10
 .rtleft{font-size:12px;font-weight:600;color:rgba(255,255,255,0.5)}
 .rtleft.low{color:#ffa500}
 .rtleft.out{color:#ff5555}
-.rtbtn{min-width:56px;height:44px;border:none;border-radius:12px;background:#D4880A;color:#fff;font-size:18px;font-weight:800;cursor:pointer}
+.rtbtn{min-width:64px;padding:0 8px;height:44px;border:none;border-radius:12px;background:#D4880A;color:#fff;font-size:18px;font-weight:800;cursor:pointer}
 .rtbtn.plus{background:#2a2a2a;color:#FFD700}
 .rtbtn:disabled{opacity:.25;cursor:not-allowed}
 </style>
@@ -506,31 +506,37 @@ function renderStockBar(){
 }
 // ===== Retrait rapide de stock (admin) : boisson ou pièce prise pour soi, sans créer de commande =====
 var retraitOpen=false;
-var RT_DRINKS=["coca","cocaz","crist","loc"],RT_OTHERS=["pilons","cuisses","accras","bananes"];
+// [produit, pas, libellé] : petites quantités pour ce qu'on grignote (frites, rondelles de banane…)
+var RT_SECS=[
+  {t:"Boissons",items:[["coca",1,"1"],["cocaz",1,"1"],["crist",1,"1"],["loc",1,"1"]]},
+  {t:"Viande & accras",items:[["pilons",1,"1"],["cuisses",1,"1"],["accras",1,"1"]]},
+  {t:"Accompagnements (petites quantités)",items:[["frites",0.05,"50 g"],["riz",0.05,"50 g"],["patates",0.05,"50 g"],["bananes",0.25,"¼"]]}
+];
 function renderRetrait(){
   var el=document.getElementById("retraitPop");if(!el)return;
   if(!aLog||!retraitOpen){el.className="hidden";el.innerHTML="";return;}
   var conso=ordersConso(fbO);
-  function row(id){
+  function row(it){
+    var id=it[0],st=it[1],lab=it[2];
     var d=STOCKDEF.find(function(x){return x.id===id;});var lim=stockLimit(id);var has=lim!==null;
     var left=has?Math.max(0,lim-(conso[id]||0)):0;
     var cls=!has?"":(left<=0?" out":(left<=lim*0.15?" low":""));
-    return'<div class="rtrow"><div class="rtname">'+d.name+'<div class="rtleft'+cls+'">'+(has?fmtStk(left)+" "+d.unit+" restant":"stock non suivi")+'</div></div>'
-      +'<button class="rtbtn"'+(has&&left>=1-1e-9?' onclick="gRetrait(\''+id+'\',-1)"':' disabled')+'>−1</button>'
-      +'<button class="rtbtn plus"'+(has?' onclick="gRetrait(\''+id+'\',1)"':' disabled')+'>+1</button></div>';
+    var unit=d.unit==="kg"?"kg":d.unit;
+    return'<div class="rtrow"><div class="rtname">'+d.name+'<div class="rtleft'+cls+'">'+(has?fmtStk(left)+" "+unit+" restant":"stock non suivi")+'</div></div>'
+      +'<button class="rtbtn"'+(has&&left>=st-1e-9?' onclick="gRetrait(\''+id+'\',-'+st+')"':' disabled')+'>−'+lab+'</button>'
+      +'<button class="rtbtn plus"'+(has?' onclick="gRetrait(\''+id+'\','+st+')"':' disabled')+'>+'+lab+'</button></div>';
   }
   el.className="retrait-ov";
   el.innerHTML='<div class="retrait-box"><div class="rthead"><span>🥤 Consommation perso</span><button class="rtclose" onclick="gRT()">✕</button></div>'
-    +'<div class="rtinfo">Retire du stock sans créer de commande (rien dans le CA). « +1 » annule une erreur.</div>'
-    +'<div class="rtsec">Boissons</div>'+RT_DRINKS.map(row).join("")
-    +'<div class="rtsec">Autres</div>'+RT_OTHERS.map(row).join("")+'</div>';
+    +'<div class="rtinfo">Retire du stock sans créer de commande (rien dans le CA). Le « + » annule une erreur.</div>'
+    +RT_SECS.map(function(sec){return'<div class="rtsec">'+sec.t+'</div>'+sec.items.map(row).join("");}).join("")+'</div>';
 }
 window.gRT=function(){if(!aLog)return;retraitOpen=!retraitOpen;renderRetrait();};
 window.gRetrait=function(id,dlt){
   if(!aLog)return;var lim=stockLimit(id);if(lim===null)return;
   var rem=lim-(ordersConso(fbO)[id]||0);
-  if(dlt<0&&rem<1-1e-9)return;
-  var nv=Math.round((lim+dlt)*100)/100;
+  if(dlt<0&&rem<-dlt-1e-9)return;
+  var nv=Math.round((lim+dlt)*1000)/1000;
   gStock[id]=nv;var p={};p[id]=nv;
   update(ref(db,"globalStock"),p).catch(function(e){console.error("Retrait stock:",e);});
   renderStockBar();
