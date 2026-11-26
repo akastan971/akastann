@@ -259,7 +259,7 @@ var ASU=[{id:"pil1",name:"Pilon à l'unité",price:1.5},{id:"cui1",name:"Cuisse 
 var EVERYSU=ALLSU.concat(ASU);
 function isAdminOnlySu(id){return ASU.some(function(a){return a.id===id;});}
 var VI=["Pilons","Cuisse(s)"],AC=["Frites","Riz Madras (+2€)"];
-var PASSAGE=['Non précisé','18h00','18h15','18h30','18h45','19h00','19h15','19h30','19h45','20h00','20h15','20h30','20h45','21h00'];
+var PASSAGE=['Non précisé','18h00','18h15','18h30','18h45','19h00','19h15','19h30','19h45','20h00','20h15','20h30','20h45','21h00','21h15','21h30'];
 var STOCKDEF=[
   {id:"pilons",name:"Pilons de poulet",unit:"pièces"},
   {id:"cuisses",name:"Cuisses de poulet",unit:"pièces"},
@@ -280,8 +280,15 @@ var sq={},fbO={},gStock={},fbStock={},curV=0,sending=false;
 var tdone=null,tdonePass="",mode="surplace";
 var saErr=false,cfgMsg="";
 var cName="",cPhone="",cCreneau="",ctcErr=false,crenErr=false,crenFull=false;
-var SLOT_MAX=3;
-var CLI_SLOTS=[];for(var _m=18*60;_m<=21*60;_m+=15){CLI_SLOTS.push(Math.floor(_m/60)+"h"+String(_m%60).padStart(2,"0"));}
+var SLOT_MAX=1; // 1 commande en ligne par créneau (Romain est seul)
+// Créneaux clients selon le jour / l'emplacement : vendredi (Rouvres) 18h00-21h00, dimanche (Ognes) 18h30-21h30
+// (les autres jours : créneaux du vendredi, pour pouvoir tester)
+var SLOT_PLAN={5:[18*60,21*60],0:[18*60+30,21*60+30]};
+function cliSlots(){
+  var p=SLOT_PLAN[new Date().getDay()]||SLOT_PLAN[5],out=[];
+  for(var m=p[0];m<=p[1];m+=15)out.push(Math.floor(m/60)+"h"+String(m%60).padStart(2,"0"));
+  return out;
+}
 var aLog=false;
 var aSection="cuisine",aDt=null;
 var soundOn=true,firstLoad=true,lastIds={},alertInt=null;
@@ -383,8 +390,10 @@ function viQty(it){
 }
 
 // ===== STOCK : calcul partagé (cuisine, stats, prise de commande) =====
-var MIX_VEC={frites:0.12,riz:0.12};
-var SUPP_RES={frit:["frites",0.2],accr:["accras",5],pil1:["pilons",1],cui1:["cuisses",1],patd:["patates",0.2],bpsu:["bananes",1],bpsa:["bananes",1]};
+// Grammage (kg) : 1 portion = 200 g ; menu mixte = 120 g de frites + 100 g de riz
+var PORTION={frites:0.2,riz:0.2,patates:0.2,mixteFrites:0.12,mixteRiz:0.1};
+var MIX_VEC={frites:PORTION.mixteFrites,riz:PORTION.mixteRiz};
+var SUPP_RES={frit:["frites",PORTION.frites],accr:["accras",5],pil1:["pilons",1],cui1:["cuisses",1],patd:["patates",PORTION.patates],bpsu:["bananes",1],bpsa:["bananes",1]};
 function emptyConso(){return{pilons:0,cuisses:0,accras:0,frites:0,riz:0,coca:0,cocaz:0,crist:0,loc:0,patates:0,bananes:0};}
 function addC(a,b){var r=emptyConso();Object.keys(r).forEach(function(k){r[k]=(a[k]||0)+(b[k]||0);});return r;}
 function menuPcs(name){var v=(name||"").indexOf("Vieux")>-1,s=(name||"").indexOf("Sainte")>-1;return{p:v?3:(s?6:9),c:v?1:(s?2:3)};}
@@ -393,8 +402,8 @@ function addItemConso(c,it){
   if(it.tp==="m"){
     var q=menuPcs(it.name);
     if(it.vi==="Pilons")c.pilons+=q.p;else c.cuisses+=q.c;
-    if(it.mt==="Mixte"){c.frites+=0.12;c.riz+=0.12;}
-    else{if(it.ac&&it.ac.indexOf("Frites")>-1)c.frites+=0.25;if(it.ac&&it.ac.indexOf("Riz")>-1)c.riz+=0.25;}
+    if(it.mt==="Mixte"){c.frites+=PORTION.mixteFrites;c.riz+=PORTION.mixteRiz;}
+    else{if(it.ac&&it.ac.indexOf("Frites")>-1)c.frites+=PORTION.frites;if(it.ac&&it.ac.indexOf("Riz")>-1)c.riz+=PORTION.riz;}
     if(it.bo&&c[it.bo]!==undefined)c[it.bo]+=1;
   }else if(it.tp==="s"){
     (it.items||[]).forEach(function(s){var r=SUPP_RES[s.id];if(r)c[r[0]]+=s.qty*r[1];else if(c[s.id]!==undefined)c[s.id]+=s.qty;});
@@ -444,7 +453,7 @@ function cfgConso(exceptIdx){var c=emptyConso();if(!cfging)return c;for(var i=0;
 function optVec(kind,val,m){
   var v={};
   if(kind==="vi"){var q=menuPcs(m.name);if(val==="Pilons")v.pilons=q.p;else v.cuisses=q.c;}
-  else if(kind==="ac"){if(val.indexOf("Riz")>-1)v.riz=0.25;else v.frites=0.25;}
+  else if(kind==="ac"){if(val.indexOf("Riz")>-1)v.riz=PORTION.riz;else v.frites=PORTION.frites;}
   else if(kind==="bo"){v[val]=1;}
   return v;
 }
@@ -625,10 +634,12 @@ function rCom(){
         return"";
       }).join("");
       var nowMin=(new Date()).getHours()*60+(new Date()).getMinutes();
-      var avail=CLI_SLOTS.filter(function(s){return parsePassageMin(s)>=nowMin;});
+      var avail=cliSlots().filter(function(s){return parsePassageMin(s)>=nowMin;});
       var crenHtml="",ctcHtml="";
       if(aLog){
-        crenHtml='<div class="cpanel"><div class="ctitle">👨‍🍳 Prise de commande admin</div><div class="mxinfo" style="margin:0">Aucun créneau ni coordonnées : le client est sur place.</div></div>';
+        var cntsA=slotCounts(fbO);
+        var admSlots=PASSAGE.slice(1).map(function(x){var taken=(cntsA[x]||0)>=SLOT_MAX;return'<div class="obtn'+(cCreneau===x?" on":"")+'" onclick="gCCren(\''+x+'\')">'+x+(taken?" ●":"")+'</div>';}).join("");
+        crenHtml='<div class="cpanel"><div class="ctitle">👨‍🍳 Prise de commande admin</div><div class="mxinfo" style="margin:0 0 10px">Prénom et téléphone non requis. Créneau facultatif :</div><div class="orow">'+admSlots+'</div><div style="font-size:11px;color:rgba(255,255,255,0.4);margin-top:6px">● = déjà pris en ligne (tu peux quand même le choisir). Appuie à nouveau sur l\'heure choisie pour la retirer.</div></div>';
       }else{
         var cnts=slotCounts(fbO);
         if(avail.length){
@@ -901,7 +912,7 @@ window.gUSkip=function(){uq={};upsellOpen=false;rCom();};
 
 window.gCN=function(v){cName=v;};
 window.gCPh=function(v){cPhone=v;};
-window.gCCren=function(v){if((slotCounts(fbO)[v]||0)>=SLOT_MAX)return;cCreneau=v;crenErr=false;crenFull=false;rCom();};
+window.gCCren=function(v){if(aLog){cCreneau=(cCreneau===v?"":v);rCom();return;}if((slotCounts(fbO)[v]||0)>=SLOT_MAX)return;cCreneau=v;crenErr=false;crenFull=false;rCom();};
 
 window.gFIN=async function(){
   if(!pan.length||sending)return;
@@ -910,7 +921,7 @@ window.gFIN=async function(){
     if(pan.some(function(it){return it.tp==="s"&&(it.items||[]).some(function(x){return isAdminOnlySu(x.id);});})){pan=pan.map(function(it){if(it.tp!=="s")return it;var its=it.items.filter(function(x){return !isAdminOnlySu(x.id);});return{tp:"s",items:its,price:its.reduce(function(a,x){return a+x.qty*x.up;},0)};}).filter(function(it){return it.tp!=="s"||it.items.length;});rCom();return;}
     if(!cName.trim()||!cPhone.trim()){ctcErr=true;rCom();return;}
     var nowMinFin=(new Date()).getHours()*60+(new Date()).getMinutes();
-    var availFin=CLI_SLOTS.filter(function(s){return parsePassageMin(s)>=nowMinFin;});
+    var availFin=cliSlots().filter(function(s){return parsePassageMin(s)>=nowMinFin;});
     if(!availFin.length)return;
     if(!cCreneau){crenErr=true;rCom();return;}
     if((slotCounts(fbO)[cCreneau]||0)>=SLOT_MAX){cCreneau="";crenFull=true;rCom();return;}
@@ -926,10 +937,10 @@ window.gFIN=async function(){
     if(!admin&&(slotCounts(freshO)[cCreneau]||0)>=SLOT_MAX){sending=false;cCreneau="";crenFull=true;rCom();return;}
     if(stockIssues(ordersConso(freshO),cartConso(),gStock).length){sending=false;rCom();return;}
     var ticket=Math.floor(Math.random()*900)+100;
-    var order={ticket:ticket,items:pan,total:fp(pTot()),mode:admin?"admin":"online",source:admin?"admin":"online",status:"en_attente",time:new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"}),ts:Date.now(),prenom:admin?"":cName.trim(),telephone:admin?"":cPhone.trim(),passage:admin?"Non précisé":cCreneau};
+    var order={ticket:ticket,items:pan,total:fp(pTot()),mode:admin?"admin":"online",source:admin?"admin":"online",status:"en_attente",time:new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"}),ts:Date.now(),prenom:admin?"":cName.trim(),telephone:admin?"":cPhone.trim(),passage:admin?(cCreneau||"Non précisé"):cCreneau};
     await push(ref(db,"orders"),order);
     await sendWA(order);
-    tdonePass=admin?"":cCreneau;
+    tdonePass=cCreneau;
     tdone=ticket;
   }catch(e){console.error("Erreur commande:",e);}
   sending=false;
